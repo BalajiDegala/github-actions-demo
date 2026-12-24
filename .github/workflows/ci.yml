@@ -1,0 +1,76 @@
+# GitHub runs any YAML file it finds in .github/workflows/.
+# Structure: a WORKFLOW has JOBS, and each job has STEPS.
+
+name: CI # Shown in the repo's Actions tab
+
+# WHEN to run
+on:
+  push:
+    branches: [main]
+  pull_request: # Checks proposed changes before they are merged
+  workflow_dispatch: # Adds a manual "Run workflow" button
+
+# Give the workflow's automatic token read-only access to the code
+permissions:
+  contents: read
+
+# WHAT to run. Jobs run in parallel unless linked with `needs`.
+jobs:
+  lint:
+    runs-on: ubuntu-latest # A fresh virtual machine for every job
+    steps:
+      # `uses` runs a reusable action; `with` passes it settings.
+      # The machine starts without your code, so check it out first.
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      # `run` executes shell commands. A non-zero exit code fails the job.
+      - name: Install tools
+        run: pip install -r requirements-dev.txt
+      - name: Check code style
+        run: ruff check .
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix: # Makes one copy of this job per version
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }} # ${{ }} inserts a value
+          cache: pip # Reuses downloads from earlier runs
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -v
+
+  package:
+    needs: [lint, test] # Waits for both; skipped if either one fails
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      # `|` lets one step hold several commands
+      - name: Start the app and call it
+        run: |
+          python app.py &
+          curl --fail --retry 5 --retry-delay 1 --retry-connrefused http://localhost:8000/health
+          curl --fail "http://localhost:8000/convert?c=100"
+
+      - name: Build a zip
+        run: |
+          mkdir dist
+          zip dist/app.zip app.py README.md
+
+      # Machines are deleted after the job, so upload anything worth keeping
+      - uses: actions/upload-artifact@v7
+        with:
+          name: temperature-app
+          path: dist/app.zip
+          retention-days: 7
